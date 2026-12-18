@@ -88,14 +88,22 @@ $CFG = array(
         '/EXT4-fs error|XFS .*(corruption|internal error)|BTRFS (error|critical)/i' => array(2, 'Errori filesystem'),
         '/ata\d+.*(failed command|exception Emask|hard resetting link)/i' => array(1, 'Errori/reset SATA'),
         '/nvme\d+.*(timeout|controller is down|reset)/i'               => array(1, 'Errori/reset NVMe'),
-        '/Hardware Error|Machine check|mce: \[|EDAC .*(CE|UE)/i'        => array(2, 'Errori hardware (MCE/EDAC)'),
+        // case-sensitive: evita di contare i messaggi informativi di caricamento EDAC/MCE
+        '/\[Hardware Error\]|Machine check events logged|EDAC .*\b\d+ (CE|UE)\b|MEMORY ERROR/' => array(2, 'Errori hardware (MCE/EDAC)'),
         '/Out of memory|oom-kill|invoked oom-killer/i'                  => array(1, 'Out of memory (OOM killer)'),
         '/md\/raid.*(Disk failure|Operation continuing on)/i'           => array(2, 'Guasto disco RAID software'),
+    ),
+    // Righe del log da ignorare sempre (regex), es. messaggi informativi all'avvio
+    'log_esclusioni'        => array(
+        '/EDAC .*(Giving out device|Ver: |registered|loaded)/i',
+        '/mce: (CPU\d+: )?(Thermal monitoring|Machine check injector)/i',
     ),
 
     // --- Servizi systemd ---
     'controlla_unita_fallite' => true,      // systemctl --failed
     'servizi_obbligatori'   => array('cron', 'ssh'),   // devono essere "active"
+    // Unità fallite da non segnalare come errore (mostrate solo come info al livello 1)
+    'unita_fallite_ignorate' => array('apport-autoreport.service', 'fwupd-refresh.service'),
 
     // --- Altri controlli ---
     'controlla_ntp'         => true,   // orologio sincronizzato
@@ -690,7 +698,15 @@ function check_log_kernel()
     } else {
         $log = esegui('dmesg -T'); // fallback senza filtro temporale
     }
-    $righe = explode("\n", $log);
+    $righe = array();
+    foreach (explode("\n", $log) as $r) {
+        foreach ($CFG['log_esclusioni'] as $ex) {
+            if (preg_match($ex, $r)) {
+                continue 2;
+            }
+        }
+        $righe[] = $r;
+    }
     $trovati = 0;
     foreach ($CFG['log_pattern'] as $re => $def) {
         $n = 0;
@@ -725,12 +741,20 @@ function check_servizi()
             $out = '';
         }
         $fallite = array();
+        $ignorate = array();
         foreach (explode("\n", $out) as $r) {
             $r = trim(ltrim(trim($r), "●* "));
             if ($r !== '') {
                 $c = preg_split('/\s+/', $r);
-                $fallite[] = $c[0];
+                if (in_array($c[0], $CFG['unita_fallite_ignorate'], true)) {
+                    $ignorate[] = $c[0];
+                } else {
+                    $fallite[] = $c[0];
+                }
             }
+        }
+        if ($ignorate) {
+            aggiungi(0, 'Servizi', 'Unità fallite ignorate: ' . implode(', ', $ignorate));
         }
         if ($fallite) {
             aggiungi(2, 'Servizi', 'Unità systemd fallite: ' . implode(', ', $fallite));
